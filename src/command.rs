@@ -1,5 +1,9 @@
 use std::env;
+#[cfg(target_os = "macos")]
+use std::ffi::{OsStr, OsString};
 use std::io;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 use std::process;
 
 use serde_json::json;
@@ -86,12 +90,15 @@ impl Command {
     fn launch_mpv(command: String, args: Vec<String>, url: &str) -> Result<(), io::Error> {
         let mut command = process::Command::new(command);
 
+        command.stdin(process::Stdio::null());
         command.stdout(process::Stdio::null());
         command.stderr(process::Stdio::null());
         command.args(args);
         command.arg(url);
 
         Command::detach_mpv(&mut command);
+        #[cfg(target_os = "macos")]
+        Command::extend_path(&mut command);
 
         command.spawn()?;
 
@@ -112,5 +119,75 @@ impl Command {
         use std::os::windows::process::CommandExt;
         use windows::Win32::System::Threading::CREATE_BREAKAWAY_FROM_JOB;
         command.creation_flags(CREATE_BREAKAWAY_FROM_JOB.0);
+    }
+
+    // NOTE: GUI browsers on macOS inherit a minimal PATH from launchd
+    //       without Homebrew, MacPorts, or mpv.app directories.
+    #[cfg(target_os = "macos")]
+    fn extend_path(command: &mut process::Command) {
+        if let Some(path) = Self::build_macos_path(env::var_os("PATH").as_deref()) {
+            command.env("PATH", path);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn build_macos_path(current: Option<&OsStr>) -> Option<OsString> {
+        const EXTRA_PATHS: [&str; 4] = [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/opt/local/bin",
+            "/Applications/mpv.app/Contents/MacOS",
+        ];
+
+        let mut paths = Vec::new();
+        if let Some(current) = current {
+            paths.extend(env::split_paths(current).filter(|dir| !dir.as_os_str().is_empty()));
+        }
+        for dir in EXTRA_PATHS.map(PathBuf::from) {
+            if !paths.contains(&dir) {
+                paths.push(dir);
+            }
+        }
+
+        env::join_paths(paths).ok()
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_path_appends_missing_dirs_without_duplicates() {
+        let joined =
+            Command::build_macos_path(Some(OsStr::new("/usr/bin:/opt/homebrew/bin:"))).unwrap();
+        let paths: Vec<PathBuf> = env::split_paths(&joined).collect();
+
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/opt/local/bin"),
+                PathBuf::from("/Applications/mpv.app/Contents/MacOS"),
+            ]
+        );
+    }
+
+    #[test]
+    fn macos_path_handles_missing_env() {
+        let joined = Command::build_macos_path(None).unwrap();
+        let paths: Vec<PathBuf> = env::split_paths(&joined).collect();
+
+        assert_eq!(
+            paths,
+            vec![
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/opt/local/bin"),
+                PathBuf::from("/Applications/mpv.app/Contents/MacOS"),
+            ]
+        );
     }
 }

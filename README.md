@@ -32,6 +32,13 @@ On Linux configuration file is searched in such order:
 2. $HOME/.config/ff2mpv-rust.json
 3. /etc/ff2mpv-rust.json
 
+On macOS configuration file is searched in such order:
+
+1. $XDG_CONFIG_HOME/ff2mpv-rust.json
+2. $HOME/Library/Application Support/ff2mpv-rust.json
+3. $HOME/.config/ff2mpv-rust.json
+4. /etc/ff2mpv-rust.json
+
 On Windows configuration file should be placed at: %APPDATA%/ff2mpv-rust.json.
 
 See [default configuration](ff2mpv-rust.json).

@@ -1,4 +1,6 @@
 use std::env;
+#[cfg(unix)]
+use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -46,48 +48,105 @@ impl Config {
     }
 
     pub fn parse_config_file() -> Result<Self, FF2MpvError> {
-        let config_path = Config::get_config_location();
-        let string = match fs::read_to_string(config_path) {
-            Ok(string) => string,
+        Self::parse_config_files(&Self::get_config_locations())
+    }
 
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                return Err(FF2MpvError::NoConfig);
+    fn parse_config_files(paths: &[PathBuf]) -> Result<Self, FF2MpvError> {
+        for path in paths {
+            match fs::read_to_string(path) {
+                Ok(string) => return Ok(serde_json::from_str(&string)?),
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(FF2MpvError::IOError(e)),
             }
+        }
 
-            Err(e) => {
-                return Err(FF2MpvError::IOError(e));
-            }
-        };
-
-        let config = serde_json::from_str(&string)?;
-
-        Ok(config)
+        Err(FF2MpvError::NoConfig)
     }
 
     #[cfg(unix)]
-    fn get_config_location() -> PathBuf {
-        let mut path = PathBuf::new();
+    fn get_config_locations() -> Vec<PathBuf> {
+        Self::config_locations_from(
+            env::var_os("XDG_CONFIG_HOME").as_deref(),
+            env::var_os("HOME").as_deref(),
+        )
+    }
 
-        if let Ok(home) = env::var("XDG_CONFIG_HOME") {
-            path.push(home);
-        } else if let Ok(home) = env::var("HOME") {
-            path.push(home);
-            path.push(".config");
-        } else {
-            path.push("/etc");
+    #[cfg(unix)]
+    fn config_locations_from(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Vec<PathBuf> {
+        let mut dirs = Vec::new();
+
+        if let Some(xdg) = xdg.filter(|s| !s.is_empty()) {
+            dirs.push(PathBuf::from(xdg));
         }
+        if let Some(home) = home.filter(|s| !s.is_empty()) {
+            let home = PathBuf::from(home);
+            #[cfg(target_os = "macos")]
+            dirs.push(home.join("Library/Application Support"));
+            dirs.push(home.join(".config"));
+        }
+        dirs.push(PathBuf::from("/etc"));
 
-        path.push(Self::CONFIG_FILENAME);
-        path
+        dirs.into_iter()
+            .map(|dir| dir.join(Self::CONFIG_FILENAME))
+            .collect()
     }
 
     #[cfg(windows)]
-    fn get_config_location() -> PathBuf {
-        let mut path = PathBuf::new();
-        let appdata = env::var("APPDATA").unwrap();
+    fn get_config_locations() -> Vec<PathBuf> {
+        env::var_os("APPDATA")
+            .filter(|s| !s.is_empty())
+            .map(|appdata| PathBuf::from(appdata).join(Self::CONFIG_FILENAME))
+            .into_iter()
+            .collect()
+    }
+}
 
-        path.push(appdata);
-        path.push(Self::CONFIG_FILENAME);
-        path
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_locations_follow_platform_order() {
+        let paths =
+            Config::config_locations_from(Some(OsStr::new("/xdg")), Some(OsStr::new("/home/u")));
+        let expected = if cfg!(target_os = "macos") {
+            vec![
+                PathBuf::from("/xdg/ff2mpv-rust.json"),
+                PathBuf::from("/home/u/Library/Application Support/ff2mpv-rust.json"),
+                PathBuf::from("/home/u/.config/ff2mpv-rust.json"),
+                PathBuf::from("/etc/ff2mpv-rust.json"),
+            ]
+        } else {
+            vec![
+                PathBuf::from("/xdg/ff2mpv-rust.json"),
+                PathBuf::from("/home/u/.config/ff2mpv-rust.json"),
+                PathBuf::from("/etc/ff2mpv-rust.json"),
+            ]
+        };
+
+        assert_eq!(paths, expected);
+    }
+
+    #[test]
+    fn config_locations_ignore_empty_env_vars() {
+        let paths = Config::config_locations_from(Some(OsStr::new("")), None);
+        assert_eq!(paths, vec![PathBuf::from("/etc/ff2mpv-rust.json")]);
+    }
+
+    #[test]
+    fn parse_config_files_falls_back_to_next_existing_file() {
+        let dir = env::temp_dir().join(format!("ff2mpv-rust-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("missing.json");
+        let existing = dir.join("ff2mpv-rust.json");
+        fs::write(&existing, r#"{"player_command": "iina"}"#).unwrap();
+
+        let Ok(config) = Config::parse_config_files(&[missing, existing]) else {
+            panic!("expected fallback config to parse");
+        };
+        assert_eq!(config.player_command, "iina");
+        assert_eq!(config.player_args, vec!["--no-terminal", "--"]);
+
+        let _ = fs::remove_dir_all(dir);
     }
 }

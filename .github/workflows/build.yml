@@ -13,67 +13,59 @@ jobs:
   build:
     strategy:
       matrix:
-        os:
-          - ubuntu-latest
-          - ubuntu-24.04-arm
-
-          - windows-latest
+        include:
+          - os: ubuntu-latest
+            triple: x86_64-unknown-linux-gnu
+            musl_triple: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            triple: aarch64-unknown-linux-gnu
+            musl_triple: aarch64-unknown-linux-musl
+          - os: windows-latest
+            triple: x86_64-pc-windows-msvc
+            ext: .exe
+          - os: macos-latest
+            triple: aarch64-apple-darwin
+          - os: macos-latest
+            triple: x86_64-apple-darwin
+            cross: true
 
     runs-on: ${{ matrix.os }}
-    env:
-      ARCH: >-
-        ${{
-          endsWith(matrix.os, 'latest') && 'x86_64' ||
-          endsWith(matrix.os, 'arm') && 'aarch64' ||
-          'unknown'
-        }}
-
-      VENDOR: ${{ startsWith(matrix.os, 'windows') && 'pc' || 'unknown' }}
-
-      OS: >-
-        ${{
-          startsWith(matrix.os, 'ubuntu') && 'linux' ||
-          startsWith(matrix.os, 'windows') && 'windows' ||
-          'unknown'
-        }}
-
-      ABI: ${{ startsWith(matrix.os, 'windows') && 'msvc' || 'gnu' }}
-      TARGET_EXT: ${{ startsWith(matrix.os, 'windows') && '.exe' || '' }}
 
     steps:
       - uses: actions/checkout@v4
-      - name: Set environment variables
-        shell: bash
-        run: |
-          export BASE_TRIPLE=${{ env.ARCH }}-${{ env.VENDOR }}-${{ env.OS }}
-          echo "TRIPLE=$BASE_TRIPLE-$ABI" >> $GITHUB_ENV
-          echo "MUSL_TRIPLE=$BASE_TRIPLE-musl" >> $GITHUB_ENV
+
+      - name: Add target
+        run: rustup target add ${{ matrix.triple }}
 
       - name: Build
-        run: cargo build --target ${{ env.TRIPLE }}
+        run: cargo build --target ${{ matrix.triple }}
+
+      - name: Run tests
+        if: ${{ !matrix.cross }}
+        run: cargo test --target ${{ matrix.triple }}
 
       - name: Build release
-        run: cargo build --release --target ${{ env.TRIPLE }}
+        run: cargo build --release --target ${{ matrix.triple }}
 
       - name: Build release (musl)
-        if: env.OS == 'linux'
+        if: ${{ matrix.musl_triple }}
         run: |
           sudo apt-get install -y musl
-          rustup target add ${{ env.MUSL_TRIPLE }}
-          cargo build --release --target ${{ env.MUSL_TRIPLE }}
+          rustup target add ${{ matrix.musl_triple }}
+          cargo build --release --target ${{ matrix.musl_triple }}
 
       - name: Run Clippy
-        run: cargo clippy --target ${{ env.TRIPLE }}
+        run: cargo clippy --target ${{ matrix.triple }}
 
       - name: Upload release binary
         uses: actions/upload-artifact@v4
         with:
-          name: ff2mpv-rust-${{ env.TRIPLE }}${{ env.TARGET_EXT }}
-          path: target/${{ env.TRIPLE }}/release/ff2mpv-rust${{ env.TARGET_EXT }}
+          name: ff2mpv-rust-${{ matrix.triple }}${{ matrix.ext }}
+          path: target/${{ matrix.triple }}/release/ff2mpv-rust${{ matrix.ext }}
 
       - name: Upload release binary (musl)
         uses: actions/upload-artifact@v4
-        if: env.OS == 'linux'
+        if: ${{ matrix.musl_triple }}
         with:
-          name: ff2mpv-rust-${{ env.MUSL_TRIPLE }}${{ env.TARGET_EXT }}
-          path: target/${{ env.MUSL_TRIPLE }}/release/ff2mpv-rust${{ env.TARGET_EXT }}
+          name: ff2mpv-rust-${{ matrix.musl_triple }}${{ matrix.ext }}
+          path: target/${{ matrix.musl_triple }}/release/ff2mpv-rust${{ matrix.ext }}
